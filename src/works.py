@@ -33,7 +33,31 @@ class Work:
 
     @property
     def path(self) -> Path:
-        return IMAGES_DIR / self.file
+        return IMAGES_DIR / self.file.rstrip("/")
+
+    @property
+    def key(self) -> str:
+        """投稿履歴で使う名前（フォルダ名の末尾の / は付けない）。"""
+        return self.file.rstrip("/")
+
+    @property
+    def is_set(self) -> bool:
+        """フォルダ（複数画像をまとめて投稿する作品）かどうか。"""
+        return self.path.is_dir()
+
+    @property
+    def image_paths(self) -> list[Path]:
+        """投稿する画像の一覧。フォルダなら中の画像を名前順に並べる。"""
+        if self.is_set:
+            return folder_images(self.path)
+        return [self.path] if self.path.is_file() else []
+
+
+def folder_images(folder: Path) -> list[Path]:
+    return sorted(
+        (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS),
+        key=lambda p: p.name.lower(),
+    )
 
 
 def load_config() -> dict:
@@ -89,14 +113,16 @@ def load_works() -> list[Work]:
 
 
 def sync_works_csv() -> list[str]:
-    """images フォルダにあるのに作品リストに無い画像を、リストの末尾に追加する。"""
-    existing = {w.file for w in load_works()}
-    new_files = sorted(
-        p.relative_to(IMAGES_DIR).as_posix()
-        for p in IMAGES_DIR.rglob("*")
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTS
-    )
-    added = [f for f in new_files if f not in existing]
+    """images フォルダにあるのに作品リストに無い画像を、リストの末尾に追加する。
+    images 直下の画像は1枚の作品、images 直下のフォルダは「まとめて投稿する1作品」として追加する。"""
+    existing = {w.file.rstrip("/") for w in load_works()}
+    entries = []
+    for p in sorted(IMAGES_DIR.iterdir(), key=lambda p: p.name.lower()):
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTS:
+            entries.append(p.name)
+        elif p.is_dir() and folder_images(p):
+            entries.append(p.name + "/")
+    added = [f for f in entries if f.rstrip("/") not in existing]
     if not added:
         return []
     write_header = not WORKS_CSV.exists() or WORKS_CSV.stat().st_size == 0
@@ -127,6 +153,7 @@ def last_posted_map(history: list[dict]) -> dict[str, date]:
     result: dict[str, date] = {}
     for h in history:
         d = date.fromisoformat(h["date"])
-        if h["file"] not in result or d > result[h["file"]]:
-            result[h["file"]] = d
+        key = h["file"].rstrip("/")
+        if key not in result or d > result[key]:
+            result[key] = d
     return result

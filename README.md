@@ -16,6 +16,7 @@
 | やりたいこと | やり方 |
 |---|---|
 | 作品を追加する | `images` フォルダに画像を入れる（PNG / JPG / WebP）。次の投稿時に作品リストへ自動で追加されます |
+| 複数の画像をまとめて投稿する | `images` の中にフォルダを作り、まとめたい画像を入れる（下記） |
 | 本文・ハッシュタグ・季節を設定する | `works.csv` を編集する（下記） |
 | 一時的に投稿しない作品を作る | `works.csv` の「投稿する」欄を `×` にする |
 | 季節や期間を変える・増やす | `config.yml` の `seasons` を編集する |
@@ -32,8 +33,28 @@ Googleスプレッドシートや Numbers で開いて編集し、CSV（UTF-8）
 | girl.png | （空欄なら config.yml のいつもの本文） | #イラスト | #イラスト | （空欄＝通年） | ○ |
 
 - 季節は `config.yml` にある名前を書きます。複数あるときは `正月、冬` のように区切ります
-- `images` の中にサブフォルダを作った場合は `2024/sakura.png` のように書きます
+- フォルダの作品は `夏の連作/` のように、名前の最後に `/` を付けて書きます（自動追加でもこの形になります）
 - Xは文字数に上限があるため、長すぎる本文は自動で短くなります
+
+### 複数の画像をまとめて投稿する
+
+`images` の直下にフォルダを作って画像を入れると、そのフォルダが「まとめて投稿する1作品」になります。
+
+```
+images/
+├── sakura.png          ← 1枚で投稿
+├── xmas.png            ← 1枚で投稿
+└── 夏の連作/            ← 中の画像をまとめて1回で投稿
+    ├── 01.png
+    ├── 02.png
+    └── 03.png
+```
+
+- 画像は **ファイル名の順** に並びます。順番を決めたいときは `01_`、`02_` のように番号を付けてください
+- 1回に投稿できる枚数は **Xが4枚まで、Instagramが10枚まで** です。それより多い場合は、名前順で先頭から上限の枚数までを投稿します
+- Instagramの複数画像投稿は、全部の画像が1枚目と同じ比率になります。比率の違う画像は、切り抜かずに余白を足してそろえます
+- 作品リスト・季節・再投稿禁止期間などは、フォルダ単位で1作品として扱います
+- フォルダの中にさらにフォルダを作っても、その中の画像は使われません
 
 ### 画像についての注意
 
@@ -50,28 +71,42 @@ Googleスプレッドシートや Numbers で開いて編集し、CSV（UTF-8）
 2. このフォルダの中身をすべてアップロードする（`.github` フォルダも忘れずに）
 3. サンプル画像（`images/sample_*.png`）と `works.csv` のサンプル行は消して、自分の作品に置き換える
 
-### 2. Xのキーを用意する
+### 2. Xの準備
 
-1. https://console.x.com で開発者アカウントを作り、プロジェクトとアプリを作る
-2. アプリの「User authentication settings」で、権限（App permissions）を **Read and write** にする
-3. 「Keys and tokens」で次の4つを発行する（**権限を変えた後に**発行し直すこと）
-   - API Key / API Key Secret
-   - Access Token / Access Token Secret
-4. APIクレジットを購入する（投稿1件 $0.015 程度。週2回なら月 $0.15 ほど）
+Xは2026年12月から、新しく作るアプリでは OAuth 2.0 という方式しか使えません。このツールはその方式に対応しています。
 
-### 3. Instagramのキーを用意する
+1. https://console.x.com にXアカウントでログインし、開発者規約に同意する
+2. 「Apps」→「Create App」でアプリを作る
+   - 名前と説明（例：「自分の過去イラストを定期投稿するための個人用ツール」）を入力
+   - API access は **Pay Per Use** / **Production** を選ぶ
+3. アプリの「User authentication settings」（認証設定）を開き、次のように設定して保存する
+   - App permissions：**Read and write**
+   - Type of App：**Web App, Automated App or Bot**
+   - Callback URI / Redirect URL：`http://127.0.0.1:8765/callback`
+   - Website URL：自分のサイトやSNSのURL
+4. 「Keys and tokens」の **OAuth 2.0 Client ID and Client Secret** を控える（Secretは一度しか表示されません）
+5. 「Billing」などからAPIクレジットを購入する（最低額でOK。投稿1件 $0.015）
+6. パソコンで `x_login.py` を実行して、自分のXアカウントと連携する
+   - Mac：ターミナルでこのフォルダに移動し `python3 x_login.py`
+   - Windows：python.org からPythonを入れ、`py x_login.py`
+   - Client ID と Client Secret を入力 → ブラウザで「許可」→ 表示された **X_REFRESH_TOKEN** を控える
 
-1. Instagramアプリの設定から、アカウントを **プロアカウント（クリエイター）** に切り替える
-2. https://developers.facebook.com でアプリを作り、ユースケースで「Instagram API」（Instagramのコンテンツ管理）を選ぶ
-3. 「Instagramログインによる API 設定」の画面で自分のInstagramアカウントを追加し、アクセストークンを発行する
-   - 権限は `instagram_business_basic` と `instagram_business_content_publish`
-4. 表示される **InstagramのユーザーID** と **アクセストークン** を控える
+### 3. Instagramの準備
+
+1. Instagramアプリの「設定」→「アカウントの種類とツール」で **プロアカウント（クリエイター）** に切り替える。アカウントは公開にしておく
+2. https://developers.facebook.com でMeta開発者として登録する（Facebookアカウントが必要）
+3. 「アプリを作成」→ ユースケースで **「Instagramでのメッセージとコンテンツを管理」** を選んで作成する
+4. ユースケースの「カスタマイズ」→ **「Instagramログインを使用したAPI設定」** を開く
+5. 「アクセストークンを生成」の欄で「アカウントを追加」→ 自分のInstagramにログインする
+   - 「Instagramテスター」の招待が届いた場合は、Instagramアプリ（またはWeb版）の 設定 → アプリとウェブサイト → テスターへの招待 で承認する
+6. アカウントの横の「トークンを生成」を押し、表示された **アクセストークン** を控える（一度しか表示されません。有効期限60日ですが、ツールが自動で延長します）
+7. アカウント名の横に表示される数字が **InstagramのユーザーID** です（空欄でも、ツールが自動で調べます）
 
 ※ Metaの管理画面は表記がよく変わります。分からない画面があればスクリーンショットを見せてください。
 
-### 4. トークン延長用のGitHubトークンを作る
+### 4. トークン保存用のGitHubトークンを作る
 
-Instagramのトークンは60日で切れるため、投稿のたびに自動で延長し、GitHubに保存し直します。そのための鍵です。
+XとInstagramのトークンは投稿のたびに新しくなるため、ツールがGitHubに自動で保存し直します。そのための鍵です。**これが無いとXの投稿が2回目以降止まります。**
 
 1. GitHubの Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token
 2. 対象リポジトリをこのリポジトリだけにし、Permissions の **Secrets** を **Read and write** にする
@@ -79,17 +114,18 @@ Instagramのトークンは60日で切れるため、投稿のたびに自動で
 
 ### 5. GitHubにキーを登録する
 
-リポジトリの Settings → Secrets and variables → Actions → **New repository secret** で、次の7つを登録します。
+リポジトリの Settings → Secrets and variables → Actions → **New repository secret** で、次を登録します。
 
 | 名前 | 中身 |
 |---|---|
-| `X_API_KEY` | XのAPI Key |
-| `X_API_SECRET` | XのAPI Key Secret |
-| `X_ACCESS_TOKEN` | XのAccess Token |
-| `X_ACCESS_TOKEN_SECRET` | XのAccess Token Secret |
-| `IG_USER_ID` | InstagramのユーザーID |
+| `X_CLIENT_ID` | XのOAuth 2.0 Client ID |
+| `X_CLIENT_SECRET` | XのOAuth 2.0 Client Secret |
+| `X_REFRESH_TOKEN` | x_login.py で表示された文字列 |
 | `IG_ACCESS_TOKEN` | Instagramのアクセストークン |
+| `IG_USER_ID` | InstagramのユーザーID（省略可） |
 | `SECRETS_PAT` | 手順4で作ったGitHubトークン |
+
+`X_REFRESH_TOKEN` は一度使うと古いものが無効になります。登録したら、x_login.py はもう実行しなくて大丈夫です（実行し直した場合は、新しい値で登録し直してください）。
 
 ### 6. 試しに動かす
 
@@ -137,4 +173,5 @@ python src/main.py preview --date 2027-03-01 --count 10   # 3月からの予定
 | `data/history.json` | 投稿履歴（自動で更新。手で消すと「未投稿」扱いに戻ります） |
 | `public_media/` | Instagram用に一時公開する画像（自動で作成・削除） |
 | `src/` | プログラム本体 |
+| `x_login.py` | Xとの連携（最初の1回だけパソコンで実行） |
 | `.github/workflows/post.yml` | 自動実行のスケジュール |

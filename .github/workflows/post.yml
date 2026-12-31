@@ -36,25 +36,30 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - name: Instagramトークンの延長
-        id: refresh
+      - name: XとInstagramのトークンを更新
+        id: tokens
         if: env.MODE == 'post'
-        continue-on-error: true
         env:
+          X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
+          X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
+          X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-        run: python src/main.py refresh-token
+        run: python src/main.py refresh-tokens
 
-      - name: 延長したトークンを保存
-        if: steps.refresh.outputs.new_token != ''
+      # Xのリフレッシュトークンは使うたびに新しくなるため、必ず保存し直す
+      - name: 新しいトークンをGitHubに保存
+        if: env.MODE == 'post' && (steps.tokens.outputs.x_refresh != '' || steps.tokens.outputs.ig_token != '')
         env:
           GH_TOKEN: ${{ secrets.SECRETS_PAT }}
-          NEW_TOKEN: ${{ steps.refresh.outputs.new_token }}
+          X_REFRESH: ${{ steps.tokens.outputs.x_refresh }}
+          IG_TOKEN: ${{ steps.tokens.outputs.ig_token }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::SECRETS_PAT が未設定のため、新しいトークンを保存できませんでした"
-          else
-            gh secret set IG_ACCESS_TOKEN --body "$NEW_TOKEN" --repo "$GITHUB_REPOSITORY"
+            echo "::error::SECRETS_PAT が未登録のため、新しいトークンを保存できません。登録してから x_login.py で連携し直してください"
+            exit 1
           fi
+          if [ -n "$X_REFRESH" ]; then gh secret set X_REFRESH_TOKEN --body "$X_REFRESH" --repo "$GITHUB_REPOSITORY"; fi
+          if [ -n "$IG_TOKEN" ]; then gh secret set IG_ACCESS_TOKEN --body "$IG_TOKEN" --repo "$GITHUB_REPOSITORY"; fi
 
       - name: 投稿する作品を選ぶ
         run: python src/main.py prepare
@@ -72,12 +77,9 @@ jobs:
       - name: XとInstagramに投稿する
         if: env.MODE == 'post'
         env:
-          X_API_KEY: ${{ secrets.X_API_KEY }}
-          X_API_SECRET: ${{ secrets.X_API_SECRET }}
-          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
-          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          X_ACCESS_TOKEN: ${{ steps.tokens.outputs.x_access }}
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          IG_ACCESS_TOKEN: ${{ steps.refresh.outputs.new_token || secrets.IG_ACCESS_TOKEN }}
+          IG_ACCESS_TOKEN: ${{ steps.tokens.outputs.ig_token || secrets.IG_ACCESS_TOKEN }}
         run: python src/main.py publish
 
       - name: 投稿履歴を保存する

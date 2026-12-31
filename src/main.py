@@ -5,7 +5,7 @@
   python src/main.py preview       この先の投稿予定を試算して表示（投稿はしない）
   python src/main.py prepare       次に投稿する作品を選び、Instagram用の画像を用意
   python src/main.py publish       用意した作品を X と Instagram に投稿
-  python src/main.py refresh-token Instagramのトークンを延長して表示
+  python src/main.py refresh-tokens XとInstagramのトークンを更新（GitHub Actions用）
 """
 from __future__ import annotations
 
@@ -71,7 +71,8 @@ def cmd_preview(args) -> None:
                 print("投稿できる作品がありません")
                 return
             mark = "🍂季節" if c.seasonal else "　通常"
-            print(f"{d} ({'月火水木金土日'[d.weekday()]})  {mark}  {c.work.file}   … {c.reason}")
+            count = f"（{len(c.work.image_paths)}枚）" if c.work.is_set else ""
+            print(f"{d} ({'月火水木金土日'[d.weekday()]})  {mark}  {c.work.file}{count}   … {c.reason}")
             history.append({"file": c.work.file, "date": d.isoformat(), "seasonal": c.seasonal})
             shown += 1
         d += timedelta(days=1)
@@ -88,19 +89,32 @@ def cmd_prepare(_args) -> None:
         sys.exit("投稿できる作品がありません。images フォルダと works.csv を確認してください。")
     print(f"今回の作品: {c.work.file}（{c.reason}）")
 
+    images = c.work.image_paths
+    if c.work.is_set:
+        print(f"まとめて投稿する画像（{len(images)}枚）: {'、'.join(p.name for p in images)}")
+        if cfg["post_to_x"] and len(images) > platforms.X_MAX_IMAGES:
+            print(f"⚠ Xは1回に{platforms.X_MAX_IMAGES}枚までのため、名前順で先頭の{platforms.X_MAX_IMAGES}枚を投稿します")
+        if cfg["post_to_instagram"] and len(images) > platforms.IG_MAX_IMAGES:
+            print(f"⚠ Instagramは1回に{platforms.IG_MAX_IMAGES}枚までのため、名前順で先頭の{platforms.IG_MAX_IMAGES}枚を投稿します")
+
     PUBLIC_DIR.mkdir(exist_ok=True)
     for old in PUBLIC_DIR.glob("*.jpg"):  # 前回の公開用画像は片付ける
         old.unlink()
-    ig_name = None
+    ig_names = []
     if cfg["post_to_instagram"]:
-        ig_name = f"{today.isoformat()}-{Path(c.work.file).stem}.jpg".replace(" ", "_")
-        (PUBLIC_DIR / ig_name).write_bytes(
-            image_prep.for_instagram(c.work.path, cfg["instagram_padding_color"]))
+        ig_images = images[:platforms.IG_MAX_IMAGES]
+        # 複数画像は1枚目の比率にそろえる（そろえないと2枚目以降が切り抜かれる）
+        ratio = image_prep.first_ratio(ig_images[0]) if len(ig_images) > 1 else None
+        for i, img_path in enumerate(ig_images, 1):
+            name = f"{today.isoformat()}-{i:02}.jpg"  # URLに使うため英数字だけの名前にする
+            (PUBLIC_DIR / name).write_bytes(
+                image_prep.for_instagram(img_path, cfg["instagram_padding_color"], ratio))
+            ig_names.append(name)
     x_text, ig_text = build_texts(c.work, cfg)
     PENDING_JSON.parent.mkdir(exist_ok=True)
     PENDING_JSON.write_text(json.dumps({
         "file": c.work.file, "seasonal": c.seasonal, "date": today.isoformat(),
-        "x_text": x_text, "ig_caption": ig_text, "ig_image": ig_name,
+        "x_text": x_text, "ig_caption": ig_text, "ig_images": ig_names,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\n--- Xの本文 ---\n" + x_text + "\n\n--- Instagramの本文 ---\n" + ig_text)
 
@@ -115,16 +129,18 @@ def cmd_publish(_args) -> None:
 
     if cfg["post_to_x"]:
         try:
-            img = image_prep.for_x(Path(ROOT / "images" / p["file"]), cfg["instagram_padding_color"])
-            record["x_post_id"] = platforms.post_to_x(img, p["x_text"])
+            work = Work(file=p["file"])
+            imgs = [image_prep.for_x(path, cfg["instagram_padding_color"])
+                    for path in work.image_paths[:platforms.X_MAX_IMAGES]]
+            record["x_post_id"] = platforms.post_to_x(imgs, p["x_text"])
             print(f"✅ Xに投稿しました: https://x.com/i/status/{record['x_post_id']}")
         except Exception as e:  # noqa: BLE001
             errors.append(f"X: {e}")
-    if cfg["post_to_instagram"] and p.get("ig_image"):
+    if cfg["post_to_instagram"] and p.get("ig_images"):
         try:
             repo, branch = os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_REF_NAME", "main")
-            url = f"https://raw.githubusercontent.com/{repo}/{branch}/public_media/{p['ig_image']}"
-            record["ig_media_id"] = platforms.post_to_instagram(url, p["ig_caption"])
+            urls = [f"https://raw.githubusercontent.com/{repo}/{branch}/public_media/{n}" for n in p["ig_images"]]
+            record["ig_media_id"] = platforms.post_to_instagram(urls, p["ig_caption"])
             print(f"✅ Instagramに投稿しました（ID: {record['ig_media_id']}）")
         except Exception as e:  # noqa: BLE001
             errors.append(f"Instagram: {e}")
@@ -138,15 +154,36 @@ def cmd_publish(_args) -> None:
         sys.exit("❌ 投稿に失敗したものがあります\n" + "\n".join(errors))
 
 
-def cmd_refresh_token(_args) -> None:
-    new = platforms.refresh_instagram_token()
-    if new:
-        out = os.environ.get("GITHUB_OUTPUT")
-        if out and new != os.environ.get("IG_ACCESS_TOKEN"):
-            print(f"::add-mask::{new}")
-            with open(out, "a") as f:
-                f.write(f"new_token={new}\n")
-        print("Instagramのトークンを延長しました")
+def _output(name: str, value: str) -> None:
+    """GitHub Actions の次のステップに値を渡す（ログには伏せ字で表示）。"""
+    print(f"::add-mask::{value}")
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write(f"{name}={value}\n")
+
+
+def cmd_refresh_tokens(_args) -> None:
+    cfg = load_config()
+    if cfg["post_to_x"]:
+        x = platforms.refresh_x_token()
+        if not x:
+            sys.exit("Xのキー（X_CLIENT_ID / X_CLIENT_SECRET / X_REFRESH_TOKEN）が登録されていません")
+        access, refresh = x
+        _output("x_access", access)
+        if refresh != os.environ.get("X_REFRESH_TOKEN"):
+            _output("x_refresh", refresh)
+        print("Xのトークンを更新しました")
+    if cfg["post_to_instagram"]:
+        try:
+            new = platforms.refresh_instagram_token()
+        except platforms.PostError as e:
+            print(f"⚠ {e}")  # 延長に失敗しても、今のトークンが有効なら投稿はできる
+            new = None
+        if new and new != os.environ.get("IG_ACCESS_TOKEN"):
+            _output("ig_token", new)
+        if new:
+            print("Instagramのトークンを延長しました")
 
 
 def main() -> None:
@@ -160,7 +197,7 @@ def main() -> None:
     pv.set_defaults(func=cmd_preview)
     sub.add_parser("prepare").set_defaults(func=cmd_prepare)
     sub.add_parser("publish").set_defaults(func=cmd_publish)
-    sub.add_parser("refresh-token").set_defaults(func=cmd_refresh_token)
+    sub.add_parser("refresh-tokens").set_defaults(func=cmd_refresh_tokens)
     args = ap.parse_args()
     args.func(args)
 

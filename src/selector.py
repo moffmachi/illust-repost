@@ -38,13 +38,13 @@ def choose(works: list[Work], history: list[dict], cfg: dict, today: date) -> Ch
 
     def sort_key(w: Work):
         # まだ一度も投稿していない作品 → 最後の投稿が古い作品 の順
-        d = last.get(w.file)
+        d = last.get(w.key)
         return (d is not None, d or date.min, w.order)
 
-    usable = [w for w in works if w.enabled and w.path.exists()]
-    missing = [w.file for w in works if w.enabled and not w.path.exists()]
+    usable = [w for w in works if w.enabled and w.image_paths]
+    missing = [w.file for w in works if w.enabled and not w.image_paths]
     if missing:
-        print(f"⚠ images フォルダに見つからない作品があります（スキップ）: {'、'.join(missing)}")
+        print(f"⚠ images フォルダに見つからない作品（または画像の入っていないフォルダ）があります（スキップ）: {'、'.join(missing)}")
 
     in_season, all_year = [], []
     for w in usable:
@@ -57,7 +57,7 @@ def choose(works: list[Work], history: list[dict], cfg: dict, today: date) -> Ch
 
     def fresh(ws):
         return sorted(
-            [w for w in ws if w.file not in last or (today - last[w.file]).days >= cooldown],
+            [w for w in ws if w.key not in last or (today - last[w.key]).days >= cooldown],
             key=sort_key,
         )
 

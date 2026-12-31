@@ -5,9 +5,10 @@ import os
 import time
 
 import requests
-from requests_oauthlib import OAuth1
+from requests.auth import AuthBase, HTTPBasicAuth
 
 X_API = "https://api.x.com/2"
+X_TOKEN_URL = "https://api.x.com/2/oauth2/token"
 
 
 class PostError(RuntimeError):
@@ -21,16 +22,47 @@ def _check(resp: requests.Response, what: str) -> dict:
 
 
 # ---------------------------------------------------------------- X
-def _x_auth() -> OAuth1:
-    keys = ["X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET"]
-    missing = [k for k in keys if not os.environ.get(k)]
-    if missing:
-        raise PostError(f"Xのキーが設定されていません: {', '.join(missing)}")
-    return OAuth1(*(os.environ[k] for k in keys))
+class _Bearer(AuthBase):
+    def __init__(self, token: str):
+        self.token = token
+
+    def __call__(self, r):
+        r.headers["Authorization"] = f"Bearer {self.token}"
+        return r
 
 
-def post_to_x(image: bytes, text: str) -> str:
+def _x_auth() -> _Bearer:
+    token = os.environ.get("X_ACCESS_TOKEN")
+    if not token:
+        raise PostError("Xのアクセストークンがありません（トークン更新の手順で失敗している可能性があります）")
+    return _Bearer(token)
+
+
+def refresh_x_token() -> tuple[str, str] | None:
+    """Xのリフレッシュトークンから、投稿用のアクセストークン（2時間有効）を取り直す。
+    返り値: (アクセストークン, 新しいリフレッシュトークン)。リフレッシュトークンは使うたびに変わる。"""
+    cid, secret, refresh = (os.environ.get(k) for k in ("X_CLIENT_ID", "X_CLIENT_SECRET", "X_REFRESH_TOKEN"))
+    if not (cid and secret and refresh):
+        return None
+    res = _check(requests.post(X_TOKEN_URL, timeout=60, auth=HTTPBasicAuth(cid, secret), data={
+        "grant_type": "refresh_token", "refresh_token": refresh, "client_id": cid,
+    }), "Xトークンの更新")
+    return res["access_token"], res.get("refresh_token", refresh)
+
+
+X_MAX_IMAGES = 4
+IG_MAX_IMAGES = 10
+
+
+def post_to_x(images: list[bytes], text: str) -> str:
     auth = _x_auth()
+    media_ids = [_x_upload(auth, img) for img in images[:X_MAX_IMAGES]]
+    res = _check(requests.post(f"{X_API}/tweets", auth=auth, timeout=60,
+                               json={"text": text, "media": {"media_ids": media_ids}}), "Xへの投稿")
+    return res["data"]["id"]
+
+
+def _x_upload(auth, image: bytes) -> str:
     init = _check(requests.post(
         f"{X_API}/media/upload/initialize", auth=auth, timeout=60,
         json={"media_type": "image/jpeg", "total_bytes": len(image), "media_category": "tweet_image"},
@@ -50,9 +82,7 @@ def post_to_x(image: bytes, text: str) -> str:
         info = st.get("data", {}).get("processing_info")
     if info and info.get("state") == "failed":
         raise PostError(f"Xで画像の処理に失敗しました: {info}")
-    res = _check(requests.post(f"{X_API}/tweets", auth=auth, timeout=60,
-                               json={"text": text, "media": {"media_ids": [media_id]}}), "Xへの投稿")
-    return res["data"]["id"]
+    return media_id
 
 
 # ---------------------------------------------------------------- Instagram
@@ -62,18 +92,44 @@ def _ig_base() -> str:
 
 def _ig_creds() -> tuple[str, str]:
     uid, token = os.environ.get("IG_USER_ID"), os.environ.get("IG_ACCESS_TOKEN")
-    if not uid or not token:
-        raise PostError("Instagramのキーが設定されていません: IG_USER_ID, IG_ACCESS_TOKEN")
+    if not token:
+        raise PostError("Instagramのアクセストークンが設定されていません: IG_ACCESS_TOKEN")
+    if not uid:  # ユーザーIDが未登録なら、トークンから調べる
+        me = _check(requests.get(f"{_ig_base()}/me", timeout=60, params={
+            "fields": "user_id,username", "access_token": token,
+        }), "InstagramのユーザーIDの取得")
+        uid = me["user_id"]
     return uid, token
 
 
-def post_to_instagram(image_url: str, caption: str) -> str:
+def post_to_instagram(image_urls: list[str], caption: str) -> str:
     uid, token = _ig_creds()
     base = _ig_base()
-    cont = _check(requests.post(f"{base}/{uid}/media", timeout=60, data={
-        "image_url": image_url, "caption": caption, "access_token": token,
-    }), "Instagramへの画像登録")
-    cid = cont["id"]
+    urls = image_urls[:IG_MAX_IMAGES]
+    if len(urls) == 1:
+        cid = _check(requests.post(f"{base}/{uid}/media", timeout=60, data={
+            "image_url": urls[0], "caption": caption, "access_token": token,
+        }), "Instagramへの画像登録")["id"]
+    else:  # 複数画像（カルーセル）: 1枚ずつ登録してから、まとめる
+        children = []
+        for i, url in enumerate(urls, 1):
+            child = _check(requests.post(f"{base}/{uid}/media", timeout=60, data={
+                "image_url": url, "is_carousel_item": "true", "access_token": token,
+            }), f"Instagramへの画像登録（{i}枚目）")["id"]
+            _ig_wait(base, child, token)
+            children.append(child)
+        cid = _check(requests.post(f"{base}/{uid}/media", timeout=60, data={
+            "media_type": "CAROUSEL", "children": ",".join(children),
+            "caption": caption, "access_token": token,
+        }), "Instagramへの複数画像のまとめ")["id"]
+    _ig_wait(base, cid, token)
+    res = _check(requests.post(f"{base}/{uid}/media_publish", timeout=60, data={
+        "creation_id": cid, "access_token": token,
+    }), "Instagramへの投稿")
+    return res["id"]
+
+
+def _ig_wait(base: str, cid: str, token: str) -> None:
     for _ in range(30):  # 画像の取り込み完了を待つ（最大約5分）
         st = _check(requests.get(f"{base}/{cid}", timeout=60, params={
             "fields": "status_code,status", "access_token": token,
@@ -86,10 +142,6 @@ def post_to_instagram(image_url: str, caption: str) -> str:
         time.sleep(10)
     else:
         raise PostError("Instagramの画像処理が時間内に終わりませんでした")
-    res = _check(requests.post(f"{base}/{uid}/media_publish", timeout=60, data={
-        "creation_id": cid, "access_token": token,
-    }), "Instagramへの投稿")
-    return res["id"]
 
 
 def refresh_instagram_token() -> str | None:

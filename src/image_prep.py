@@ -39,17 +39,30 @@ def for_x(path: Path, bg: str) -> bytes:
     return _jpeg_under(_open_rgb(path, bg), X_MAX_BYTES, 4096)
 
 
-def for_instagram(path: Path, bg: str) -> bytes:
+def clamp_ratio(ratio: float) -> float:
+    return min(max(ratio, IG_MIN_RATIO), IG_MAX_RATIO)
+
+
+def first_ratio(path: Path) -> float:
+    """複数画像の投稿で使う比率（1枚目の比率を、Instagramが受け付ける範囲に収めたもの）。"""
+    w, h = ImageOps.exif_transpose(Image.open(path)).size
+    return clamp_ratio(w / h)
+
+
+def for_instagram(path: Path, bg: str, target_ratio: float | None = None) -> bytes:
+    """Instagram用の画像を作る。target_ratio を指定すると、その比率になるよう余白を足す
+    （複数画像の投稿は全部同じ比率でないと、2枚目以降が切り抜かれてしまうため）。"""
     img = _open_rgb(path, bg)
     w, h = img.size
+    target = target_ratio or clamp_ratio(w / h)
     ratio = w / h
-    if ratio < IG_MIN_RATIO:      # 縦長すぎ → 左右に余白
-        new_w = round(h * IG_MIN_RATIO)
+    if ratio < target - 0.005:    # 目標より縦長 → 左右に余白
+        new_w = round(h * target)
         canvas = Image.new("RGB", (new_w, h), bg)
         canvas.paste(img, ((new_w - w) // 2, 0))
         img = canvas
-    elif ratio > IG_MAX_RATIO:    # 横長すぎ → 上下に余白
-        new_h = round(w / IG_MAX_RATIO)
+    elif ratio > target + 0.005:  # 目標より横長 → 上下に余白
+        new_h = round(w / target)
         canvas = Image.new("RGB", (w, new_h), bg)
         canvas.paste(img, (0, (new_h - h) // 2))
         img = canvas
