@@ -1,0 +1,88 @@
+name: 過去作の自動投稿
+
+on:
+  schedule:
+    # 毎週 水曜・日曜の 19:45（日本時間）に起動 → GitHubの混雑で数分〜30分ほど遅れることがあり、
+    # だいたい20時前後の投稿になります。時刻はUTCで書くため「日本時間 − 9時間」です。
+    - cron: "45 10 * * 0,3"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "post = 実際に投稿 / dry-run = 選ぶだけで投稿しない"
+        type: choice
+        options: [dry-run, post]
+        default: dry-run
+
+concurrency:
+  group: auto-post
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Tokyo
+      MODE: ${{ github.event.inputs.mode || 'post' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Instagramトークンの延長
+        id: refresh
+        if: env.MODE == 'post'
+        continue-on-error: true
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+        run: python src/main.py refresh-token
+
+      - name: 延長したトークンを保存
+        if: steps.refresh.outputs.new_token != ''
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+          NEW_TOKEN: ${{ steps.refresh.outputs.new_token }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::SECRETS_PAT が未設定のため、新しいトークンを保存できませんでした"
+          else
+            gh secret set IG_ACCESS_TOKEN --body "$NEW_TOKEN" --repo "$GITHUB_REPOSITORY"
+          fi
+
+      - name: 投稿する作品を選ぶ
+        run: python src/main.py prepare
+
+      - name: Instagram用の画像を公開する
+        if: env.MODE == 'post'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git add works.csv public_media
+          git commit -m "投稿準備: $(date +%F)" || echo "変更なし"
+          git push
+          sleep 15
+
+      - name: XとInstagramに投稿する
+        if: env.MODE == 'post'
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ steps.refresh.outputs.new_token || secrets.IG_ACCESS_TOKEN }}
+        run: python src/main.py publish
+
+      - name: 投稿履歴を保存する
+        if: always() && env.MODE == 'post'
+        run: |
+          git add data/history.json || true
+          git commit -m "投稿履歴: $(date +%F)" || echo "変更なし"
+          git push
