@@ -93,20 +93,36 @@ Xは2026年12月から、新しく作るアプリでは OAuth 2.0 という方�
 
 ### 3. Instagramの準備
 
-1. Instagramアプリの「設定」→「アカウントの種類とツール」で **プロアカウント（クリエイター）** に切り替える。アカウントは公開にしておく
-2. https://developers.facebook.com でMeta開発者として登録する（Facebookアカウントが必要）
-3. 「アプリを作成」→ ユースケースで **「Instagramでのメッセージとコンテンツを管理」** を選んで作成する
-4. ユースケースの「カスタマイズ」→ **「Instagramログインを使用したAPI設定」** を開く
-5. 「アクセストークンを生成」の欄で「アカウントを追加」→ 自分のInstagramにログインする
-   - 「Instagramテスター」の招待が届いた場合は、Instagramアプリ（またはWeb版）の 設定 → アプリとウェブサイト → テスターへの招待 で承認する
-6. アカウントの横の「トークンを生成」を押し、表示された **アクセストークン** を控える（一度しか表示されません。有効期限60日ですが、ツールが自動で延長します）
-7. アカウント名の横に表示される数字が **InstagramのユーザーID** です（空欄でも、ツールが自動で調べます）
+2026年以降に作ったMetaのアプリでは「Instagramログイン」の方式が使えないため、**Facebookページ経由**で接続します。この方式のトークンは期限がなく、更新の手間もありません。
+
+**3-1. InstagramとFacebookページをつなぐ**
+1. Instagramを **プロアカウント（クリエイター）** にし、公開アカウントにしておく
+2. Facebookページを用意する（無ければ Facebook →「ページ」→「新しいページを作成」。作家名のページで大丈夫です）
+3. Facebookページの「設定」→「リンク済みのアカウント」（または「Instagram」）→ Instagramアカウントを接続する
+
+**3-2. Metaのアプリを用意する**
+1. https://developers.facebook.com のアプリで、ユースケース「Instagramでのメッセージとコンテンツを管理」→「カスタマイズ」を開く
+2. **「Facebookログインによる API設定」** を選び、画面の案内に沿って進める
+3. 「アクセス許可と機能」で、次を「追加」しておく：`instagram_basic`、`instagram_content_publish`、`pages_show_list`、`pages_read_engagement`、`business_management`
+
+**3-3. トークンを取る（グラフAPIエクスプローラ）**
+1. https://developers.facebook.com/tools/explorer/ を開く
+2. 右側の「Metaアプリ」で自分のアプリを選び、「ユーザーまたはページ」は「ユーザートークン」にする
+3. 「アクセス許可」に 3-2 の5つを追加し、「Generate Access Token」を押す
+4. ログイン画面で、つないだFacebookページとInstagramアカウントを選んで許可する
+5. 表示されたトークンの左の「ⓘ」→「アクセストークンツールで開く」→ 下の **「アクセストークンを延長」** を押し、出てきた長いトークンをコピーする
+6. エクスプローラに戻り、トークン欄にそのトークンを貼る。上の入力欄に
+   `me/accounts?fields=name,access_token,instagram_business_account` と入れて「送信」
+7. 結果のうち、自分のページの
+   - `access_token` → **IG_ACCESS_TOKEN**（`EAA` で始まる長い文字列）
+   - `instagram_business_account` の `id` → **IG_USER_ID**
+8. 確認：アクセストークンデバッガー（https://developers.facebook.com/tools/debug/accesstoken/ ）に IG_ACCESS_TOKEN を貼り、「有効期限」が **「受け取りません」（Never）** になっていればOK
 
 ※ Metaの管理画面は表記がよく変わります。分からない画面があればスクリーンショットを見せてください。
 
 ### 4. トークン保存用のGitHubトークンを作る
 
-XとInstagramのトークンは投稿のたびに新しくなるため、ツールがGitHubに自動で保存し直します。そのための鍵です。**これが無いとXの投稿が2回目以降止まります。**
+Xのトークンは投稿のたびに新しくなるため、ツールがGitHubに自動で保存し直します。そのための鍵です。**これが無いとXの投稿が2回目以降止まります。**
 
 1. GitHubの Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token
 2. 対象リポジトリをこのリポジトリだけにし、Permissions の **Secrets** を **Read and write** にする
@@ -121,8 +137,8 @@ XとInstagramのトークンは投稿のたびに新しくなるため、ツー�
 | `X_CLIENT_ID` | XのOAuth 2.0 Client ID |
 | `X_CLIENT_SECRET` | XのOAuth 2.0 Client Secret |
 | `X_REFRESH_TOKEN` | x_login.py で表示された文字列 |
-| `IG_ACCESS_TOKEN` | Instagramのアクセストークン |
-| `IG_USER_ID` | InstagramのユーザーID（省略可） |
+| `IG_ACCESS_TOKEN` | Facebookページのアクセストークン（手順3-3の7） |
+| `IG_USER_ID` | InstagramのユーザーID（手順3-3の7。省略可） |
 | `SECRETS_PAT` | 手順4で作ったGitHubトークン |
 
 `X_REFRESH_TOKEN` は一度使うと古いものが無効になります。登録したら、x_login.py はもう実行しなくて大丈夫です（実行し直した場合は、新しい値で登録し直してください）。

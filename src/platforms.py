@@ -86,8 +86,17 @@ def _x_upload(auth, image: bytes) -> str:
 
 
 # ---------------------------------------------------------------- Instagram
-def _ig_base() -> str:
-    return f"https://graph.instagram.com/{os.environ.get('IG_API_VERSION', 'v23.0')}"
+# Instagramへの接続は2通りに対応:
+#   ・Facebookログイン方式（トークンが「EAA」で始まる）… Facebookページのトークンを使う。期限なし
+#   ・Instagramログイン方式（トークンが「IG」で始まる）… 2026年以前に作ったアプリ向け。60日ごとに延長
+def _ig_is_facebook(token: str) -> bool:
+    return not token.startswith("IG")
+
+
+def _ig_base(token: str = "") -> str:
+    host = "graph.facebook.com" if _ig_is_facebook(token or os.environ.get("IG_ACCESS_TOKEN", "")) \
+        else "graph.instagram.com"
+    return f"https://{host}/{os.environ.get('IG_API_VERSION', 'v23.0')}"
 
 
 def _ig_creds() -> tuple[str, str]:
@@ -95,10 +104,18 @@ def _ig_creds() -> tuple[str, str]:
     if not token:
         raise PostError("Instagramのアクセストークンが設定されていません: IG_ACCESS_TOKEN")
     if not uid:  # ユーザーIDが未登録なら、トークンから調べる
-        me = _check(requests.get(f"{_ig_base()}/me", timeout=60, params={
-            "fields": "user_id,username", "access_token": token,
-        }), "InstagramのユーザーIDの取得")
-        uid = me["user_id"]
+        if _ig_is_facebook(token):
+            me = _check(requests.get(f"{_ig_base(token)}/me", timeout=60, params={
+                "fields": "instagram_business_account", "access_token": token,
+            }), "InstagramのユーザーIDの取得")
+            uid = (me.get("instagram_business_account") or {}).get("id")
+            if not uid:
+                raise PostError("FacebookページにInstagramアカウントがつながっていません")
+        else:
+            me = _check(requests.get(f"{_ig_base(token)}/me", timeout=60, params={
+                "fields": "user_id,username", "access_token": token,
+            }), "InstagramのユーザーIDの取得")
+            uid = me["user_id"]
     return uid, token
 
 
@@ -147,7 +164,7 @@ def _ig_wait(base: str, cid: str, token: str) -> None:
 def refresh_instagram_token() -> str | None:
     """Instagramの長期トークン（60日有効）を延長する。新しいトークンを返す。"""
     token = os.environ.get("IG_ACCESS_TOKEN")
-    if not token:
+    if not token or _ig_is_facebook(token):  # Facebookページのトークンは期限なしなので延長不要
         return None
     res = _check(requests.get("https://graph.instagram.com/refresh_access_token", timeout=60, params={
         "grant_type": "ig_refresh_token", "access_token": token,
